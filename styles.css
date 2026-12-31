@@ -361,6 +361,11 @@ body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-li-mark
   top: -0.1em;
 }
 
+/* Links keep the link colour in bold and italic text, as when rendered. Themes may colour
+   .cm-strong and .cm-em with a high specificity. */
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co .cm-hmd-internal-link:is(.cm-strong, .cm-em) { color: var(--link-color); }
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co .cm-hmd-internal-link:is(.cm-strong, .cm-em):hover { color: var(--link-color-hover); }
+
 /* ───────── 7-2. Rendered pieces inside a callout ───────── */
 body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview :is(.mp-co-inline, .mp-co-block) { white-space: normal; }
 /* Obsidian hangs wrapped lines with a negative text-indent, which must not reach the pieces inside */
