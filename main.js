@@ -973,8 +973,12 @@ class SourceButtonWidget extends WidgetType {
       ev.preventDefault();
       ev.stopPropagation();
       const line = view.state.doc.lineAt(view.posAtDOM(span));
+      // Select the callout like Obsidian's own button, which also shows every ">"
+      const plan = this.plugin.planOf(view.state);
+      const b = plan.blocks[plan.lineBlock[line.number - 1]];
+      const end = b ? view.state.doc.line(b.end + 1).to : line.to;
       view.focus();
-      view.dispatch({ effects: sourceEffect.of(line.from) });
+      view.dispatch({ selection: { anchor: end, head: line.from }, effects: sourceEffect.of(line.from) });
     });
     return span;
   }
@@ -1192,7 +1196,12 @@ function buildExtension(plugin) {
           const spec = plan.out[i];
           const cursorHere = touched.has(i);
           const b = blockOf(i);
-          const S = b && b.type === 'callout' && b.start === asSource ? Object.assign({}, settings, { liveCallouts: false }) : settings;
+          if (b && b.type === 'callout' && b.start === asSource) {
+            // Source of this callout: exactly as Obsidian shows it, without any of our styles
+            builder.add(line.from, line.from, Decoration.line({ class: 'mp-source' }));
+            continue;
+          }
+          const S = settings;
           let cls = spec ? spec.c : [];
           if (!S.spacing) cls = cls.filter((c) => !/^mp-(gap|collapse|ga|gb|gai|gbi|lpb)$/.test(c));
           // 연속 빈 줄 접기가 꺼져 있으면(기본) 추가 빈 줄은 기본 편집 모드처럼 한 줄 높이를 유지한다
