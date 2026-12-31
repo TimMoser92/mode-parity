@@ -19,7 +19,7 @@ const { RangeSetBuilder, StateEffect, StateField, EditorState, Prec } = require(
 
 const STRINGS = {
   en: {
-    iconLabel: 'Edit callout type',
+    iconLabel: 'Edit callout type', foldLabel: 'Leave the callout to fold it', sourceLabel: 'Edit source',
     cmdToggle: 'Toggle on/off (before/after)',
     cmdCompare: 'Open editing and reading side by side',
     cmdMeasure: 'Measure editing vs reading offsets',
@@ -50,7 +50,7 @@ const STRINGS = {
     btnRemeasure: 'Re-measure',
   },
   ko: {
-    iconLabel: '콜아웃 종류 편집',
+    iconLabel: '콜아웃 종류 편집', foldLabel: '접으려면 콜아웃에서 나가기', sourceLabel: '원문 편집',
     cmdToggle: '켜기/끄기 (전후 비교)',
     cmdCompare: '편집/읽기 나란히 비교',
     cmdMeasure: '편집/읽기 위치 차이 측정',
@@ -289,6 +289,9 @@ const WIDGETISH = new Set(['table', 'callout', 'math', 'hr']);
 // 붙여 쓴 콜아웃은 Obsidian 이 위젯으로 바꾸지 않으므로 줄로 남는다
 const isWidget = (b) => WIDGETISH.has(b.type) && !b.lenient;
 
+// Blocks inside a callout that are shown rendered until the cursor enters them
+const INNER_WIDGETS = new Set(['table', 'callout', 'quote', 'math', 'code', 'hr']);
+
 /** 기본 테마(Obsidian 1.15)에서 잰 값. 보정이 실패하면 이 값을 쓴다. */
 function defaultMetrics() {
   const mt = { p: 16, ul: 16, ol: 16, quote: 16, callout: 16, code: 16, math: 16, table: 16, hr: 32 };
@@ -309,7 +312,7 @@ function defaultMetrics() {
     code: { lh: 24, pt: 12, pb: 12, preFs: '16px', preFf: 'var(--font-monospace)', codeFs: 'var(--code-size)', codeFf: 'var(--font-monospace)', codeLh: '21px' },
     math: { pt: 4.8, pb: 4.8 },
     hr: { h: 2 },
-    list: { ulText: 29.8, ulBullet: 17, olText: 29.8 },
+    list: { ulText: 29.8, ulBullet: 17, olText: 29.8, step: 29.8, taskText: 29.8, taskBox: 6 },
     quote: { text: 25 },
     callout: { pt: 12, pr: 12, pb: 12, pl: 24, titleLh: 20.8, titleFs: '16px', titleFw: '400', bodyToBottom: 16, radius: '4px', iconW: 16, iconGap: 4, iconSize: 16, bw: 0, titlePb: 0, bodyTop: 16, bodyLeft: 24, bodyRight: 12 },
     calloutStyles: new Map(),
@@ -325,6 +328,8 @@ function makePlan(lines, M, getCalloutStyle) {
   const { blocks, lineBlock } = classify(lines);
   const out = new Array(lines.length);
   const titles = new Map();
+  const lists = new Map();
+  const inners = [];
   const spacers = [];
   const add = (i, c, s) => {
     const o = out[i] || (out[i] = { c: [], s: '', g: -1 });
@@ -366,6 +371,29 @@ function makePlan(lines, M, getCalloutStyle) {
     }
     const last = blks[blks.length - 1];
     for (let i = last ? last.end + 1 : 0; i < src.length; i++) if (RE.blank.test(src[i])) add(base + i, 'mp-collapse');
+  }
+
+  /** Lists inside a callout: Obsidian only recognises list marks at the very start of a line, not after ">" */
+  function planList(src, x, base) {
+    const stack = [];
+    let depth = 0;
+    for (let i = x.start; i <= x.end; i++) {
+      if (RE.blank.test(src[i])) continue;
+      const prefix = lines[base + i].length - src[i].length;
+      const m = RE.listItem.exec(src[i]);
+      if (m) {
+        const w = indentWidth(m[1]);
+        while (stack.length && stack[stack.length - 1] >= w) stack.pop();
+        stack.push(w);
+        depth = stack.length;
+        lists.set(base + i, { from: prefix, to: prefix + m[0].length, depth, number: m[3] ? m[3] + m[4] : '',
+          task: m[5] == null ? null : m[5], taskAt: m[5] == null ? -1 : prefix + m[0].lastIndexOf('[') + 1 });
+        add(base + i, 'mp-li');
+      } else if (depth) {
+        const ws = /^[ \t]*/.exec(src[i])[0].length;
+        lists.set(base + i, { from: prefix, to: prefix + ws, depth, cont: true });
+      }
+    }
   }
 
   planGaps(lines, blocks, 0, false);
@@ -420,7 +448,7 @@ function makePlan(lines, M, getCalloutStyle) {
         const single = b.end === b.start;
         add(b.start, 'mp-co mp-co-title' + (single ? ' mp-co-last' : ''), vars);
         const pm = calloutPrefixOf(lines[b.start]);
-        titles.set(b.start, { prefixLen: pm ? pm[0].length : 0, type: b.calloutType, icon: st.icon, color: st.color });
+        titles.set(b.start, { prefixLen: pm ? pm[0].length : 0, type: b.calloutType, icon: st.icon, color: st.color, fold: b.fold, end: b.end });
         if (!single) {
           const src = [];
           for (let i = b.start + 1; i <= b.end; i++) {
@@ -431,6 +459,14 @@ function makePlan(lines, M, getCalloutStyle) {
           planGaps(src, inner, b.start + 1, true);
           // The space between title and body belongs to the first line that shows text
           if (inner.length) add(b.start + 1 + inner[0].start, 'mp-co-first');
+          inner.forEach((x, k) => {
+            if (x.type === 'ul' || x.type === 'ol') planList(src, x, b.start + 1);
+            // Obsidian does not render these inside a callout that is being edited
+            if (INNER_WIDGETS.has(x.type) && !(x.type === 'code' && !x.closed)) {
+              inners.push({ start: b.start + 1 + x.start, end: b.start + 1 + x.end, callout: b,
+                md: src.slice(x.start, x.end + 1).join('\n'), first: k === 0, last: x.end === src.length - 1, vars });
+            }
+          });
         }
         break;
       }
@@ -444,7 +480,7 @@ function makePlan(lines, M, getCalloutStyle) {
         break;
     }
   }
-  return { out, titles, blocks, lineBlock, spacers };
+  return { out, titles, lists, inners, blocks, lineBlock, spacers };
 }
 
 /* ───────────────────────── 3. 보정(읽기 모드 프로브) ───────────────────────── */
@@ -501,7 +537,7 @@ class Calibrator {
       try { await within(obsidian.loadMathJax(), 3000); } catch (e) { /* 수식 없이 진행 */ }
       const seq = eulerSequence(BLOCK_KEYS, new Set(['ul', 'ol']));
       const md = seq.map((t, i) => SAMPLE[t](i)).join('\n\n') +
-        '\n\n- mpL1\n    - mpL2\n\n1. mpO1\n\n> mpQ1\n> > mpQ2\n\n```\nmpC1\nmpC2\nmpC3\n```\n\n> [!note] mpT\n> mpB1\n>\n> mpB2';
+        '\n\n- mpL1\n    - mpL2\n\n1. mpO1\n\n> mpQ1\n> > mpQ2\n\n```\nmpC1\nmpC2\nmpC3\n```\n\n- [ ] mpK1\n\n> [!note] mpT\n> mpB1\n>\n> mpB2';
       await MarkdownRenderer.render(this.plugin.app, md, sizer, '', comp);
       try { if (obsidian.finishRenderMath) await within(obsidian.finishRenderMath(), 2000); } catch (e) { /* ignore */ }
       // requestAnimationFrame 은 창이 가려져 있으면 멈추므로 타이머로 기다린다(측정은 동기 레이아웃으로 충분)
@@ -579,8 +615,12 @@ class Calibrator {
         const bullet = li.querySelector('.list-bullet');
         const bb = bullet ? box(bullet) : null;
         if (t) M.list.ulText = r1(t.left - ulBox.left);
+        const t2 = textRect(li, 'mpL2');
+        if (t && t2) M.list.step = r1(t2.left - t.left);
         if (bb) M.list.ulBullet = r1(bb.left + bb.width / 2 - ulBox.left);
       }
+      const tl = find('ul', 'mpK1');
+      if (tl) { const t = textRect(tl, 'mpK1'); const cb = tl.querySelector('input'); if (t) M.list.taskText = r1(t.left - box(tl).left); if (cb) M.list.taskBox = r1(box(cb).left - box(tl).left); }
       const ol = find('ol', 'mpO1');
       if (ol) { const t = textRect(ol, 'mpO1'); if (t) M.list.olText = r1(t.left - box(ol).left); }
 
@@ -782,6 +822,8 @@ function sourcePosFromClick(root, ev, lines) {
 /* ───────────────────────── 4. CM6 확장 ───────────────────────── */
 
 const refreshEffect = StateEffect.define();
+/** Show the source of the callout that starts at this position (edit button), until the cursor leaves it */
+const sourceEffect = StateEffect.define({ map: (pos, change) => (pos == null ? null : change.mapPos(pos)) });
 const FOOTREF = /\[\^[^\]\s]+\]/g;
 const HIDE = Decoration.replace({});
 
@@ -821,6 +863,147 @@ class CalloutIconWidget extends WidgetType {
   ignoreEvent() { return true; }
 }
 
+/** Bullet, number or checkbox of a list item inside a callout; also the indent of continuation lines */
+class ListMarkWidget extends WidgetType {
+  constructor(item, width, bulletX, plugin) {
+    super();
+    this.item = item; this.width = width; this.bulletX = bulletX; this.plugin = plugin;
+    this.key = [item.number, item.task, !!item.cont, width, bulletX].join('|');
+  }
+  eq(o) { return o.key === this.key; }
+  toDOM(view) {
+    const { item } = this;
+    const span = createSpan({ cls: 'mp-li-mark' });
+    span.setCssProps({ '--mp-li-w': this.width + 'px', '--mp-li-x': this.bulletX + 'px' });
+    if (item.cont) return span;
+    if (item.task != null) {
+      span.addClass('mp-li-task');
+      const box = span.createEl('input', { cls: 'task-list-item-checkbox', type: 'checkbox' });
+      box.checked = item.task !== ' ';
+      box.setAttribute('data-task', item.task);
+      box.addEventListener('mousedown', (ev) => ev.preventDefault());
+      box.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        // The widget is reused when lines move, so look the item up again
+        const line = view.state.doc.lineAt(view.posAtDOM(span));
+        const now = this.plugin.planOf(view.state).lists.get(line.number - 1);
+        if (!now || now.task == null) return;
+        const at = line.from + now.taskAt;
+        view.dispatch({ changes: { from: at, to: at + 1, insert: now.task === ' ' ? 'x' : ' ' }, userEvent: 'input' });
+      });
+    } else if (item.number) span.createSpan({ cls: 'mp-li-number', text: item.number });
+    else span.createSpan({ cls: 'list-bullet' });
+    return span;
+  }
+  ignoreEvent(ev) { return this.item.task != null && ev.target instanceof Element && !!ev.target.closest('input'); }
+}
+
+/** Arrow in the title of a foldable callout. Folding needs the rendered callout, so it leaves the callout. */
+class FoldWidget extends WidgetType {
+  constructor(plugin) { super(); this.plugin = plugin; }
+  eq() { return true; }
+  toDOM(view) {
+    const span = createSpan({ cls: 'mp-co-fold', attr: { 'aria-label': tr('foldLabel') } });
+    setIconSafe(span, 'lucide-chevron-down');
+    span.addEventListener('mousedown', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const doc = view.state.doc;
+      const line = doc.lineAt(view.posAtDOM(span));
+      const t = this.plugin.planOf(view.state).titles.get(line.number - 1);
+      if (!t) return;
+      const target = t.end + 2 <= doc.lines ? doc.line(t.end + 2).from : line.number > 1 ? doc.line(line.number - 1).to : -1;
+      if (target >= 0) view.dispatch({ selection: { anchor: target } });
+      else view.contentDOM.blur();
+    });
+    return span;
+  }
+  ignoreEvent() { return true; }
+}
+
+/** Edit button at the top right, like on every rendered block */
+class SourceButtonWidget extends WidgetType {
+  constructor(plugin) { super(); this.plugin = plugin; }
+  eq() { return true; }
+  toDOM(view) {
+    const span = createSpan({ cls: 'mp-co-source', attr: { 'aria-label': tr('sourceLabel') } });
+    setIconSafe(span, 'lucide-code-2');
+    span.addEventListener('mousedown', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const line = view.state.doc.lineAt(view.posAtDOM(span));
+      view.focus();
+      view.dispatch({ effects: sourceEffect.of(line.from) });
+    });
+    return span;
+  }
+  ignoreEvent() { return true; }
+}
+
+/**
+ * A piece of a callout (embed, image, formula, HTML; or a table, code block, nested callout) rendered by
+ * Obsidian itself. This way every Markdown element works without rebuilding each one here.
+ */
+class RenderedWidget extends WidgetType {
+  constructor(plugin, md, path, block) {
+    super();
+    this.plugin = plugin; this.md = md; this.path = path; this.block = block;
+    this.key = JSON.stringify([md, path, block]);
+  }
+  eq(o) { return o.key === this.key; }
+  toDOM(view) {
+    const { block, plugin, path } = this;
+    const el = block ? createDiv({ cls: 'mp-co-block' }) : createSpan({ cls: 'mp-co-inline' });
+    if (block) {
+      el.setAttribute('style', block.vars);
+      el.toggleClass('mp-co-block-first', block.first);
+      el.toggleClass('mp-co-block-last', block.last);
+    }
+    const inner = el.createEl(block ? 'div' : 'span', { cls: 'markdown-rendered' });
+    const comp = new Component();
+    comp.load();
+    el.mpComponent = comp;
+    MarkdownRenderer.render(plugin.app, this.md, inner, path, comp)
+      .catch((e) => { inner.setText(this.md); console.error('[mode-parity] rendering failed', e); })
+      .then(() => view.requestMeasure());
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => view.requestMeasure());
+      ro.observe(el);
+      comp.register(() => ro.disconnect());
+    }
+    el.addEventListener('mousedown', (ev) => {
+      if (ev.button !== 0 || !(ev.target instanceof Element) || ev.target.closest(CLICK_THROUGH_SKIP)) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const doc = view.state.doc;
+      const from = view.posAtDOM(el);
+      let pos = null;
+      if (block) {
+        const first = doc.lineAt(from).number, lines = [];
+        for (let k = 0; k < block.count && first + k <= doc.lines; k++) lines.push(doc.line(first + k));
+        pos = sourcePosFromClick(inner, ev, lines);
+        if (pos == null) pos = lines[0].to;
+      } else pos = from + this.md.length;
+      view.focus();
+      view.dispatch({ selection: { anchor: pos }, userEvent: 'select.pointer' });
+    });
+    el.addEventListener('click', (ev) => {
+      const a = ev.target instanceof Element && ev.target.closest('a.internal-link');
+      if (!a) return;
+      ev.preventDefault();
+      plugin.app.workspace.openLinkText(a.getAttribute('data-href') || a.getAttribute('href'), path, obsidian.Keymap.isModEvent(ev));
+    });
+    // Rendered checkboxes would only change the picture, not the note
+    el.addEventListener('change', (ev) => { if (ev.target.matches('.task-list-item-checkbox')) ev.target.checked = !ev.target.checked; });
+    return el;
+  }
+  destroy(el) { if (el.mpComponent) el.mpComponent.unload(); }
+  ignoreEvent() { return true; }
+}
+
+/** Embeds, images, formulas and HTML within a line. Obsidian draws them itself outside of callouts only. */
+const INLINE_RENDERED = /(`+)(?:.*?[^`])?\1(?!`)|!\[\[[^\]]+\]\]|!\[[^\]]*\]\([^)\s][^)]*\)|\$(?=\S)[^$]*[^\s$\\]\$(?!\d)|<(mark|u|sub|sup|kbd|span|font|small|big|b|i|s|del|ins|em|strong|abbr|cite|q)(?:\s[^>]*)?>.*?<\/\2>/gi;
+
 function buildExtension(plugin) {
   const planCache = new WeakMap();
   const getPlan = (state) => {
@@ -833,6 +1016,12 @@ function buildExtension(plugin) {
     p.optsKey = plugin.optsKey;
     planCache.set(doc, p);
     return p;
+  };
+
+  plugin.planOf = getPlan;
+
+  const pathOf = (state) => {
+    try { const f = state.field(obsidian.editorInfoField).file; return f ? f.path : ''; } catch (e) { return ''; }
   };
 
   const isLive = (state) => {
@@ -862,6 +1051,51 @@ function buildExtension(plugin) {
     provide: (f) => EditorView.decorations.from(f),
   });
 
+  /** Start of the callout shown as source, or null */
+  const sourceField = StateField.define({
+    create: () => null,
+    update(value, tr) {
+      if (value != null && tr.docChanged) value = tr.changes.mapPos(value);
+      for (const e of tr.effects) if (e.is(sourceEffect)) return e.value;
+      if (value != null && (tr.selection || tr.docChanged)) {
+        const plan = getPlan(tr.state), doc = tr.state.doc;
+        const b = plan.blocks[plan.lineBlock[doc.lineAt(value).number - 1]];
+        const inside = b && b.type === 'callout'
+          && tr.state.selection.ranges.some((x) => x.from <= doc.line(b.end + 1).to && x.to >= doc.line(b.start + 1).from);
+        if (!inside) return null;
+      }
+      return value;
+    },
+  });
+  const sourceStart = (state) => {
+    const pos = state.field(sourceField, false);
+    return pos == null ? -1 : state.doc.lineAt(pos).number - 1;
+  };
+
+  // Tables, code, formulas and nested callouts inside the callout being edited
+  const buildInner = (state) => {
+    if (!plugin.settings.enabled || !plugin.settings.liveCallouts || !isLive(state)) return Decoration.none;
+    const plan = getPlan(state), doc = state.doc, decos = [], asSource = sourceStart(state);
+    const touches = (a, b) => state.selection.ranges.some((x) => x.from <= doc.line(b + 1).to && x.to >= doc.line(a + 1).from);
+    for (const x of plan.inners) {
+      if (x.callout.start === asSource) continue;
+      if (!touches(x.callout.start, x.callout.end) || touches(x.start, x.end)) continue;
+      const block = { vars: x.vars, first: x.first, last: x.last, count: x.end - x.start + 1 };
+      decos.push(Decoration.replace({ widget: new RenderedWidget(plugin, x.md, pathOf(state), block), block: true })
+        .range(doc.line(x.start + 1).from, doc.line(x.end + 1).to));
+    }
+    return Decoration.set(decos);
+  };
+  const innerField = StateField.define({
+    create: buildInner,
+    update(deco, tr) {
+      const refresh = tr.effects.some((e) => e.is(refreshEffect) || e.is(sourceEffect));
+      if (tr.docChanged || tr.selection || refresh || isLive(tr.startState) !== isLive(tr.state)) return buildInner(tr.state);
+      return deco;
+    },
+    provide: (f) => Prec.highest(EditorView.decorations.from(f)),
+  });
+
   class ParityView {
     constructor(view) {
       this.view = view;
@@ -870,7 +1104,7 @@ function buildExtension(plugin) {
       this.build();
     }
     update(u) {
-      const refresh = u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshEffect)));
+      const refresh = u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshEffect) || e.is(sourceEffect)));
       const modeChanged = isLive(u.startState) !== isLive(u.state);
       if (u.docChanged || u.viewportChanged || u.selectionSet || refresh || modeChanged) this.build();
     }
@@ -891,7 +1125,7 @@ function buildExtension(plugin) {
       const activeBlocks = new Set();
       for (const i of touched) { const b = blockOf(i); if (b) activeBlocks.add(b); }
 
-      const S = plugin.settings;
+      const settings = plugin.settings, asSource = sourceStart(state);
       const builder = new RangeSetBuilder();
       const atomic = new RangeSetBuilder();
       let lastLine = -1;
@@ -906,6 +1140,7 @@ function buildExtension(plugin) {
           const spec = plan.out[i];
           const cursorHere = touched.has(i);
           const b = blockOf(i);
+          const S = b && b.type === 'callout' && b.start === asSource ? Object.assign({}, settings, { liveCallouts: false }) : settings;
           let cls = spec ? spec.c : [];
           if (!S.spacing) cls = cls.filter((c) => !/^mp-(gap|collapse|ga|gb|gai|gbi|lpb)$/.test(c));
           // 연속 빈 줄 접기가 꺼져 있으면(기본) 추가 빈 줄은 기본 편집 모드처럼 한 줄 높이를 유지한다
@@ -914,7 +1149,7 @@ function buildExtension(plugin) {
             // 커서가 있는 빈 줄은 접지 않는다(캐럿이 보이도록)
             cls = cls.filter((c) => c !== 'mp-collapse' && !(c === 'mp-gap' && spec.g < 12));
           }
-          if (!S.liveCallouts) cls = cls.filter((c) => !c.startsWith('mp-co'));
+          if (!S.liveCallouts) cls = cls.filter((c) => !/^mp-(co|li$)/.test(c));
           const extra = [];
           if (b && activeBlocks.has(b)) extra.push('mp-act');
           if (cursorHere) extra.push('mp-cur');
@@ -924,7 +1159,10 @@ function buildExtension(plugin) {
           if (revealTitle) extra.push('mp-co-reveal');
           const all = cls.concat(extra);
           if (spec && all.length) {
-            builder.add(line.from, line.from, Decoration.line({ attributes: { class: all.join(' '), style: spec.s } }));
+            const attributes = { class: all.join(' '), style: spec.s };
+            const li = S.liveCallouts && plan.lists.get(i);
+            if (li && li.task != null) { attributes.class += ' HyperMD-task-line'; attributes['data-task'] = li.task; }
+            builder.add(line.from, line.from, Decoration.line({ attributes }));
           }
 
           // 편집 중 콜아웃: 제목 줄의 "> [!종류] " 를 아이콘으로 바꾼다
@@ -939,6 +1177,40 @@ function buildExtension(plugin) {
               atomic.add(line.from, pEnd, deco);
             }
             after = pEnd;
+          }
+
+          const inCallout = S.liveCallouts && b && b.type === 'callout';
+          const li = inCallout && plan.lists.get(i);
+          if (li && li.to > li.from) {
+            const from = line.from + li.from, to = line.from + li.to, L = plugin.metrics.list;
+            const own = li.number ? L.olText : li.task != null ? L.taskText : L.ulText;
+            const width = Math.round(((li.depth - 1) * L.step + own) * 10) / 10;
+            // With the cursor in the mark, show its source in a box of the same width
+            if (!li.cont && sel.some((r) => r.from < to && r.to >= from)) {
+              builder.add(from, to, Decoration.mark({ class: 'mp-li-raw', attributes: { style: `--mp-li-w:${width}px` } }));
+            } else {
+              const deco = Decoration.replace({ widget: new ListMarkWidget(li, width, (li.depth - 1) * L.step + (li.task != null ? L.taskBox : L.ulBullet), plugin) });
+              builder.add(from, to, deco);
+              atomic.add(from, to, deco);
+            }
+            after = to;
+          }
+          if (inCallout) {
+            const code = plan.inners.some((x) => i >= x.start && i <= x.end);
+            INLINE_RENDERED.lastIndex = Math.max(0, after - line.from);
+            let m;
+            while (!code && (m = INLINE_RENDERED.exec(line.text))) {
+              if (m[1]) continue; // inline code
+              const from = line.from + m.index, to = from + m[0].length;
+              if (from < after || sel.some((r) => r.from <= to && r.to >= from)) continue;
+              builder.add(from, to, Decoration.replace({ widget: new RenderedWidget(plugin, m[0], pathOf(state), null) }));
+              after = to;
+            }
+            if (t) {
+              if (t.fold) builder.add(line.to, line.to, Decoration.widget({ widget: new FoldWidget(plugin), side: 1 }));
+              builder.add(line.to, line.to, Decoration.widget({ widget: new SourceButtonWidget(plugin), side: 2 }));
+              after = line.to + 1;
+            }
           }
 
           // 각주 참조 [^1]: 읽기 모드는 [1] 로 보인다 → 커서가 없는 줄에서 ^ 를 숨긴다
@@ -1021,9 +1293,12 @@ function buildExtension(plugin) {
       const target = ev.target;
       if (!(target instanceof Element)) return;
       const block = target.closest('.cm-embed-block.cm-callout');
-      if (!block || target.closest(CLICK_THROUGH_SKIP)) return;
+      if (!block) return;
       let start;
       try { start = view.posAtDOM(block); } catch (e) { return; }
+      // Obsidian's own edit button selects the callout to show its source; do not draw over it then
+      if (target.closest('.edit-block-button')) { view.dispatch({ effects: sourceEffect.of(start) }); return; }
+      if (target.closest(CLICK_THROUGH_SKIP)) return;
       const doc = view.state.doc;
       const startLine = doc.lineAt(start);
       const pm = calloutPrefixOf(startLine.text);
@@ -1054,7 +1329,7 @@ function buildExtension(plugin) {
 
   plugin.viewPlugin = viewPlugin; // 디버깅/측정용
   // Obsidian 의 Live Preview 장식(예: [!tip] 숨김)보다 우선해야 아이콘 치환이 살아남는다
-  return [Prec.highest(viewPlugin), spacerField, titleSnap, clickThrough];
+  return [sourceField, Prec.highest(viewPlugin), spacerField, innerField, titleSnap, clickThrough];
 }
 
 /* ───────────────────────── 4-1. 읽기 모드: 붙여 쓴 콜아웃 ───────────────────────── */

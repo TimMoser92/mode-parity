@@ -283,6 +283,8 @@ body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp
   padding-top: calc(var(--mp-x-first, 0px) + var(--mp-x-gb, 0px) + var(--mp-x-li, 0px));
   padding-bottom: calc(var(--mp-x-last, 0px) + var(--mp-x-ga, 0px) + var(--mp-x-li, 0px));
 }
+/* The border of a blank line lies outside its padding box */
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co-body:is(.mp-gap, .mp-collapse) { overflow: visible; }
 /* 마지막 문단 아래 여백 + 콜아웃 안쪽 여백 */
 body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co-body.mp-co-last:is(.mp-gap, .mp-collapse) {
   height: auto;
@@ -310,6 +312,107 @@ body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp
   width: var(--mp-co-is);
   height: var(--mp-co-is);
 }
+
+/* ───────── 7-1. Lists inside a callout ───────── */
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co-body.mp-li { --mp-x-li: var(--list-spacing); }
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-li-mark {
+  display: inline-block;
+  position: relative;
+  box-sizing: border-box;
+  width: var(--mp-li-w);
+  text-indent: 0;
+  white-space: pre;
+}
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-li-raw {
+  display: inline-block;
+  min-width: var(--mp-li-w);
+  text-indent: 0;
+  color: var(--text-faint);
+}
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-li-mark .list-bullet {
+  width: 0;
+  overflow: visible;
+  margin-inline-start: var(--mp-li-x);
+}
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-li-mark .mp-li-number {
+  display: block;
+  text-align: end;
+  padding-inline-end: 0.4em;
+  color: var(--list-marker-color);
+  font-variant-numeric: tabular-nums;
+}
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-li-mark .task-list-item-checkbox {
+  vertical-align: middle;
+  margin: 0;
+  margin-inline-start: var(--mp-li-x);
+  top: -0.1em;
+}
+
+/* ───────── 7-2. Rendered pieces inside a callout ───────── */
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview :is(.mp-co-inline, .mp-co-block) { white-space: normal; }
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-co-inline p { display: contents; }
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-co-inline .internal-embed { max-width: 100%; }
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-co-block {
+  position: relative;
+  box-sizing: border-box;
+  mix-blend-mode: var(--callout-blend-mode);
+  background: linear-gradient(var(--mp-co-bbg), var(--mp-co-bbg)) border-box, var(--mp-co-bg) border-box;
+  padding-block: 0;
+  padding-inline: calc(var(--mp-co-bl) + var(--mp-co-bw)) calc(var(--mp-co-br) + var(--mp-co-bw));
+  cursor: text;
+}
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-co-block::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border: 0 solid var(--mp-co-bc);
+  border-inline-width: var(--mp-co-bw);
+  pointer-events: none;
+}
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-co-block.mp-co-block-first { padding-top: var(--mp-co-bt); }
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-co-block.mp-co-block-last {
+  padding-bottom: calc(var(--mp-co-b2e) + var(--mp-co-bw));
+  border-end-start-radius: var(--mp-co-r);
+  border-end-end-radius: var(--mp-co-r);
+}
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-co-block.mp-co-block-last::after {
+  border-block-end-width: var(--mp-co-bw);
+  border-end-start-radius: var(--mp-co-r);
+  border-end-end-radius: var(--mp-co-r);
+}
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-co-block > .markdown-rendered > * { margin-block: 0; }
+
+/* ───────── 7-3. Fold arrow ───────── */
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-co-fold {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: top;
+  height: var(--mp-co-tlh);
+  margin-inline-start: var(--mp-co-ig);
+  cursor: pointer;
+}
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-co-fold svg { width: var(--mp-co-is); height: var(--mp-co-is); }
+
+/* ───────── 7-4. Edit button ───────── */
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-co-source {
+  position: absolute;
+  inset-block-start: var(--size-4-1);
+  inset-inline-end: calc(var(--size-4-1) - var(--mp-x-r));
+  display: inline-flex;
+  padding: var(--size-2-2) var(--size-2-3);
+  border-radius: var(--radius-s);
+  color: var(--text-muted);
+  font-size: var(--font-text-size);
+  line-height: 1;
+  cursor: pointer;
+  z-index: 1;
+}
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-co-source:hover {
+  color: var(--text-normal);
+  background-color: var(--background-modifier-hover);
+}
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-co-source svg { width: var(--icon-s); height: var(--icon-s); }
 
 /* ───────── 측정 결과 창 ───────── */
 .mp-measure table { width: 100%; border-collapse: collapse; font-size: var(--font-ui-small); }
