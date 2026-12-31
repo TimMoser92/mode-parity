@@ -898,6 +898,47 @@ class ListMarkWidget extends WidgetType {
   ignoreEvent(ev) { return this.item.task != null && ev.target instanceof Element && !!ev.target.closest('input'); }
 }
 
+/** Space before a list mark whose source is shown */
+class ListIndentWidget extends WidgetType {
+  constructor(width) { super(); this.width = width; }
+  eq(o) { return o.width === this.width; }
+  toDOM() {
+    const span = createSpan({ cls: 'mp-li-indent' });
+    span.setCssProps({ '--mp-li-w': this.width + 'px' });
+    return span;
+  }
+}
+
+/** Width of text in the editor's own font */
+let measureCanvas = null;
+function textWidth(view, text) {
+  const cs = getComputedStyle(view.contentDOM);
+  measureCanvas = measureCanvas || document.createElement('canvas').getContext('2d');
+  measureCanvas.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+  return Math.round(measureCanvas.measureText(text).width * 10) / 10;
+}
+
+/** Highlight and sign of the "List Callouts" plugin, with that plugin's own classes and variables */
+class ListCalloutBackground extends WidgetType {
+  constructor(width) { super(); this.width = width; }
+  eq(o) { return o.width === this.width; }
+  toDOM() {
+    const span = createSpan({ cls: 'mp-lc-bg', attr: { 'aria-hidden': 'true' } });
+    span.setCssProps({ '--mp-li-w': this.width + 'px' });
+    return span;
+  }
+}
+
+class ListCalloutMarker extends WidgetType {
+  constructor(char, icon) { super(); this.char = char; this.icon = icon || ''; }
+  eq(o) { return o.char === this.char && o.icon === this.icon; }
+  toDOM() {
+    const span = createSpan({ cls: 'lc-list-marker', text: this.char, attr: { 'aria-hidden': 'true' } });
+    if (this.icon) setIconSafe(span, this.icon);
+    return span;
+  }
+}
+
 /** Arrow in the title of a foldable callout. Folding needs the rendered callout, so it leaves the callout. */
 class FoldWidget extends WidgetType {
   constructor(plugin) { super(); this.plugin = plugin; }
@@ -932,8 +973,12 @@ class SourceButtonWidget extends WidgetType {
       ev.preventDefault();
       ev.stopPropagation();
       const line = view.state.doc.lineAt(view.posAtDOM(span));
+      // Select the callout like Obsidian's own button, which also shows every ">"
+      const plan = this.plugin.planOf(view.state);
+      const b = plan.blocks[plan.lineBlock[line.number - 1]];
+      const end = b ? view.state.doc.line(b.end + 1).to : line.to;
       view.focus();
-      view.dispatch({ effects: sourceEffect.of(line.from) });
+      view.dispatch({ selection: { anchor: end, head: line.from }, effects: sourceEffect.of(line.from) });
     });
     return span;
   }
@@ -1072,6 +1117,17 @@ function buildExtension(plugin) {
     return pos == null ? -1 : state.doc.lineAt(pos).number - 1;
   };
 
+  /**
+   * Entry of the "List Callouts" plugin for an item's text. That plugin looks for list marks, which
+   * Obsidian does not recognise inside a callout, so it cannot colour these lines itself.
+   */
+  const listCallout = (text) => {
+    const plugins = plugin.app.plugins && plugin.app.plugins.plugins;
+    const cfg = plugins && plugins['obsidian-list-callouts'] && plugins['obsidian-list-callouts'].postProcessorConfig;
+    const m = cfg && cfg.re && cfg.callouts ? text.match(cfg.re) : null;
+    return (m && cfg.callouts[m[1]]) || null;
+  };
+
   // Tables, code, formulas and nested callouts inside the callout being edited
   const buildInner = (state) => {
     if (!plugin.settings.enabled || !plugin.settings.liveCallouts || !isLive(state)) return Decoration.none;
@@ -1140,7 +1196,12 @@ function buildExtension(plugin) {
           const spec = plan.out[i];
           const cursorHere = touched.has(i);
           const b = blockOf(i);
-          const S = b && b.type === 'callout' && b.start === asSource ? Object.assign({}, settings, { liveCallouts: false }) : settings;
+          if (b && b.type === 'callout' && b.start === asSource) {
+            // Source of this callout: exactly as Obsidian shows it, without any of our styles
+            builder.add(line.from, line.from, Decoration.line({ class: 'mp-source' }));
+            continue;
+          }
+          const S = settings;
           let cls = spec ? spec.c : [];
           if (!S.spacing) cls = cls.filter((c) => !/^mp-(gap|collapse|ga|gb|gai|gbi|lpb)$/.test(c));
           // 연속 빈 줄 접기가 꺼져 있으면(기본) 추가 빈 줄은 기본 편집 모드처럼 한 줄 높이를 유지한다
@@ -1162,6 +1223,8 @@ function buildExtension(plugin) {
             const attributes = { class: all.join(' '), style: spec.s };
             const li = S.liveCallouts && plan.lists.get(i);
             if (li && li.task != null) { attributes.class += ' HyperMD-task-line'; attributes['data-task'] = li.task; }
+            const lc = li && !li.cont && listCallout(line.text.slice(li.to));
+            if (lc) { attributes.class += ' lc-list-callout'; attributes['data-callout'] = lc.char; attributes.style = `${spec.s || ''};--lc-callout-color:${lc.color}`; }
             builder.add(line.from, line.from, Decoration.line({ attributes }));
           }
 
@@ -1185,15 +1248,29 @@ function buildExtension(plugin) {
             const from = line.from + li.from, to = line.from + li.to, L = plugin.metrics.list;
             const own = li.number ? L.olText : li.task != null ? L.taskText : L.ulText;
             const width = Math.round(((li.depth - 1) * L.step + own) * 10) / 10;
-            // With the cursor in the mark, show its source in a box of the same width
+            const lc = !li.cont && listCallout(line.text.slice(li.to));
+            if (lc) builder.add(from, from, Decoration.widget({ widget: new ListCalloutBackground(width), side: -2 }));
+            // With the cursor in the mark, show its source. It stays plain text (so that the cursor is visible)
+            // and only the space before it is replaced, so that the item's text does not move.
             if (!li.cont && sel.some((r) => r.from < to && r.to >= from)) {
-              builder.add(from, to, Decoration.mark({ class: 'mp-li-raw', attributes: { style: `--mp-li-w:${width}px` } }));
+              const mark = from + /^[ \t]*/.exec(line.text.slice(li.from))[0].length;
+              const spacer = new ListIndentWidget(Math.max(0, width - textWidth(view, state.sliceDoc(mark, to))));
+              if (mark > from) {
+                const deco = Decoration.replace({ widget: spacer });
+                builder.add(from, mark, deco);
+                atomic.add(from, mark, deco);
+              } else builder.add(from, from, Decoration.widget({ widget: spacer, side: -1 }));
+              builder.add(mark, to, Decoration.mark({ class: 'mp-li-raw' }));
             } else {
               const deco = Decoration.replace({ widget: new ListMarkWidget(li, width, (li.depth - 1) * L.step + (li.task != null ? L.taskBox : L.ulBullet), plugin) });
               builder.add(from, to, deco);
               atomic.add(from, to, deco);
             }
             after = to;
+            if (lc) {
+              builder.add(to, to + lc.char.length, Decoration.replace({ widget: new ListCalloutMarker(lc.char, lc.icon) }));
+              after = to + lc.char.length;
+            }
           }
           if (inCallout) {
             const code = plan.inners.some((x) => i >= x.start && i <= x.end);

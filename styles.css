@@ -97,15 +97,15 @@ body.mp-on.mp-lists .markdown-source-view.mod-cm6.is-live-preview .cm-formatting
 
 /* ───────── 3. 인용문 ───────── */
 
-body.mp-on.mp-quotes .markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote:not(.mp-co) .cm-formatting-quote {
+body.mp-on.mp-quotes .markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote:not(.mp-co, .mp-source) .cm-formatting-quote {
   display: inline-block;
   width: var(--mp-bq-text);
   color: transparent;
 }
-body.mp-on.mp-quotes .markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote:not(.mp-co) .cm-formatting-quote .cm-transparent {
+body.mp-on.mp-quotes .markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote:not(.mp-co, .mp-source) .cm-formatting-quote .cm-transparent {
   color: transparent;
 }
-body.mp-on.mp-quotes .markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote:not(.mp-co) .cm-blockquote-border {
+body.mp-on.mp-quotes .markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperMD-quote:not(.mp-co, .mp-source) .cm-blockquote-border {
   width: 0;
   overflow: visible;
 }
@@ -323,12 +323,25 @@ body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-li-mark
   text-indent: 0;
   white-space: pre;
 }
-body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-li-raw {
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-li-indent {
   display: inline-block;
-  min-width: var(--mp-li-w);
+  width: var(--mp-li-w);
   text-indent: 0;
-  color: var(--text-faint);
 }
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-li-raw { color: var(--text-faint); }
+/* "List Callouts" plugin: same area as in reading view, behind the text of this line */
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co-body.lc-list-callout { isolation: isolate; }
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-lc-bg {
+  position: absolute;
+  z-index: -1;
+  inset-block: calc(var(--mp-x-first, 0px) + var(--mp-x-gb, 0px) + var(--mp-x-li, 0px) + 1px - var(--lc-bg-top-reading, 0px))
+    calc(var(--mp-x-last, 0px) + var(--mp-x-ga, 0px) + var(--mp-x-li, 0px) + 1px - var(--lc-bg-bottom-reading, 0px));
+  inset-inline: calc(var(--mp-li-w) + 1px - var(--lc-bg-left-reading, 27px)) calc(1px - var(--lc-bg-right-reading, 0px));
+  border-radius: 4px;
+  background-color: rgba(var(--lc-callout-color), var(--lc-bg-opacity-light, 0.1));
+  pointer-events: none;
+}
+.theme-dark.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-lc-bg { background-color: rgba(var(--lc-callout-color), var(--lc-bg-opacity-dark, 0.15)); }
 body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-li-mark .list-bullet {
   width: 0;
   overflow: visible;
@@ -347,6 +360,11 @@ body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-li-mark
   margin-inline-start: var(--mp-li-x);
   top: -0.1em;
 }
+
+/* Links keep the link colour in bold and italic text, as when rendered. Themes may colour
+   .cm-strong and .cm-em with a high specificity. */
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co .cm-hmd-internal-link:is(.cm-strong, .cm-em) { color: var(--link-color); }
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co .cm-hmd-internal-link:is(.cm-strong, .cm-em):hover { color: var(--link-color-hover); }
 
 /* ───────── 7-2. Rendered pieces inside a callout ───────── */
 body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview :is(.mp-co-inline, .mp-co-block) { white-space: normal; }
