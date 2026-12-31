@@ -211,14 +211,40 @@ body.mp-on.mp-hang .markdown-source-view.mod-cm6.is-live-preview .cm-line.HyperM
 /* ───────── 7. 렌더링된 채로 편집하는 콜아웃 ───────── */
 
 body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co {
-  background-color: var(--mp-co-bg);
+  position: relative;
   mix-blend-mode: var(--callout-blend-mode);
   font-style: normal;
   /* 왼쪽/오른쪽 안쪽 여백은 투명 테두리로 — Obsidian 의 들여쓰기 계산(테두리 안쪽 기준)과 충돌하지 않는다 */
-  border-inline-start: var(--mp-co-pl) solid transparent;
-  border-inline-end: var(--mp-co-pr) solid transparent;
-  background-clip: border-box;
-  box-shadow: inset var(--mp-co-bw) 0 0 0 var(--mp-co-bc), inset calc(-1 * var(--mp-co-bw)) 0 0 0 var(--mp-co-bc);
+  --mp-x-l: calc(var(--mp-co-bl) + var(--mp-co-bw));
+  --mp-x-r: calc(var(--mp-co-br) + var(--mp-co-bw));
+  border-inline-start: var(--mp-x-l) solid transparent;
+  border-inline-end: var(--mp-x-r) solid transparent;
+  /* Title and content may have their own background on top of the callout's */
+  background: linear-gradient(var(--mp-co-bbg), var(--mp-co-bbg)) border-box, var(--mp-co-bg) border-box;
+}
+/* The callout's border, one piece per line */
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline: calc(-1 * var(--mp-x-l)) calc(-1 * var(--mp-x-r));
+  box-sizing: border-box;
+  border: 0 solid var(--mp-co-bc);
+  border-inline-width: var(--mp-co-bw);
+  pointer-events: none;
+}
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co-title::after {
+  border-block-start-width: var(--mp-co-bw);
+  border-start-start-radius: var(--mp-co-r);
+  border-start-end-radius: var(--mp-co-r);
+}
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co-title:not(.mp-co-last)::after {
+  border-block-end: var(--mp-co-sep);
+}
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co-last::after {
+  border-block-end-width: var(--mp-co-bw);
+  border-end-start-radius: var(--mp-co-r);
+  border-end-end-radius: var(--mp-co-r);
 }
 body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co::before {
   display: none; /* 인용문 세로선 */
@@ -234,8 +260,10 @@ body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp
   color: var(--text-faint);
 }
 body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co-title {
-  padding-top: var(--mp-co-pt);
-  padding-bottom: var(--mp-co-t2b);
+  --mp-x-l: calc(var(--mp-co-pl) + var(--mp-co-bw));
+  background: linear-gradient(var(--mp-co-tbg), var(--mp-co-tbg)) border-box, var(--mp-co-bg) border-box;
+  padding-top: calc(var(--mp-co-pt) + var(--mp-co-bw));
+  padding-bottom: var(--mp-co-tpb);
   line-height: var(--mp-co-tlh);
   font-size: var(--mp-co-tfs);
   font-weight: var(--mp-co-tfw);
@@ -244,10 +272,21 @@ body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp
   border-start-end-radius: var(--mp-co-r);
 }
 body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co-title.mp-co-last {
-  padding-bottom: var(--mp-co-pb);
+  padding-bottom: calc(max(var(--mp-co-tpb), var(--mp-co-pb)) + var(--mp-co-bw));
 }
-body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co-body.mp-co-last {
-  padding-bottom: var(--mp-co-b2e); /* 마지막 문단 아래 여백 + 콜아웃 안쪽 여백 */
+/* Body lines add up what each role needs: first line, gap to the neighbour, list spacing, last line */
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co-first { --mp-x-first: var(--mp-co-bt); }
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co-body.mp-gbi { --mp-x-gb: var(--mp-gb); }
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co-body.mp-gai { --mp-x-ga: var(--mp-ga); }
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co-body.mp-co-last { --mp-x-last: calc(var(--mp-co-b2e) + var(--mp-co-bw)); }
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co-body:not(.mp-gap, .mp-collapse) {
+  padding-top: calc(var(--mp-x-first, 0px) + var(--mp-x-gb, 0px) + var(--mp-x-li, 0px));
+  padding-bottom: calc(var(--mp-x-last, 0px) + var(--mp-x-ga, 0px) + var(--mp-x-li, 0px));
+}
+/* 마지막 문단 아래 여백 + 콜아웃 안쪽 여백 */
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co-body.mp-co-last:is(.mp-gap, .mp-collapse) {
+  height: auto;
+  padding-bottom: var(--mp-x-last);
 }
 body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co-last {
   border-end-start-radius: var(--mp-co-r);
@@ -262,6 +301,10 @@ body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp
   height: var(--mp-co-tlh);
   margin-inline-end: var(--mp-co-ig);
   cursor: pointer;
+}
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co .mp-co-icon.mp-co-noicon {
+  width: 0;
+  margin-inline-end: 0;
 }
 body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .cm-line.mp-co .mp-co-icon svg {
   width: var(--mp-co-is);

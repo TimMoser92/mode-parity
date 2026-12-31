@@ -127,6 +127,12 @@ const RE = {
 /** 플러그인 설정 중 순수 함수(분류기)가 알아야 하는 것 */
 const CFG = { lenientCallouts: true };
 
+/** Split "type|meta" the way Obsidian does: data-callout and data-callout-metadata. */
+function splitCalloutType(raw) {
+  const k = raw.indexOf('|');
+  return k < 0 ? { type: raw.toLowerCase(), meta: '' } : { type: raw.slice(0, k).trim().toLowerCase(), meta: raw.slice(k + 1).trim() };
+}
+
 /** 콜아웃 제목 줄이면 "> [!종류] " 접두 길이 정보를 돌려준다 */
 function calloutPrefixOf(text) {
   if (RE.callout.test(text)) return RE.calloutPrefix.exec(text);
@@ -303,7 +309,7 @@ function defaultMetrics() {
     hr: { h: 2 },
     list: { ulText: 29.8, ulBullet: 17, olText: 29.8 },
     quote: { text: 25 },
-    callout: { pt: 12, pr: 12, pb: 12, pl: 24, titleLh: 20.8, titleFs: '16px', titleFw: '400', titleToBody: 16, bodyToBottom: 16, radius: '4px', iconW: 16, iconGap: 4, iconSize: 16, bw: 0 },
+    callout: { pt: 12, pr: 12, pb: 12, pl: 24, titleLh: 20.8, titleFs: '16px', titleFw: '400', bodyToBottom: 16, radius: '4px', iconW: 16, iconGap: 4, iconSize: 16, bw: 0, titlePb: 0, bodyTop: 16, bodyLeft: 24, bodyRight: 12 },
     calloutStyles: new Map(),
   };
 }
@@ -408,7 +414,7 @@ function makePlan(lines, M, getCalloutStyle) {
       }
       case 'callout': {
         const st = getCalloutStyle(b.calloutType);
-        const vars = `--mp-co-bg:${st.bg};--mp-co-color:${st.color};--mp-co-bc:${st.bc};`;
+        const vars = `--mp-co-bg:${st.bg};--mp-co-tbg:${st.titleBg};--mp-co-bbg:${st.bodyBg};--mp-co-sep:${st.sep};--mp-co-color:${st.color};--mp-co-bc:${st.bc};`;
         const single = b.end === b.start;
         add(b.start, 'mp-co mp-co-title' + (single ? ' mp-co-last' : ''), vars);
         const pm = calloutPrefixOf(lines[b.start]);
@@ -419,7 +425,10 @@ function makePlan(lines, M, getCalloutStyle) {
             src.push(lines[i].replace(RE.stripQuote, ''));
             add(i, 'mp-co mp-co-body' + (i === b.end ? ' mp-co-last' : ''), vars);
           }
-          planGaps(src, classify(src).blocks, b.start + 1, true);
+          const inner = classify(src).blocks;
+          planGaps(src, inner, b.start + 1, true);
+          // The space between title and body belongs to the first line that shows text
+          if (inner.length) add(b.start + 1 + inner[0].start, 'mp-co-first');
         }
         break;
       }
@@ -584,8 +593,10 @@ class Calibrator {
         const inner = co.querySelector('.callout-title-inner');
         const icon = co.querySelector('.callout-icon');
         const ib = box(inner), ic = icon ? box(icon) : null;
+        const titleEl = co.querySelector('.callout-title');
+        const tb = titleEl ? box(titleEl) : null;
         const svg = icon && icon.querySelector('svg');
-        const b1 = textRect(co, 'mpB1'), b2 = textRect(co, 'mpB2');
+        const b1 = textRect(co, 'mpB1');
         const ps = Array.from(co.querySelectorAll('.callout-content p'));
         const p1 = ps[0] ? box(ps[0]) : null, p2 = ps[ps.length - 1] ? box(ps[ps.length - 1]) : null;
         const ti = getComputedStyle(inner);
@@ -595,15 +606,18 @@ class Calibrator {
           pl: r1((ic ? ic.left : ib.left) - cb.left - bw),
           pr: r1(parseFloat(cs.paddingRight) + 0),
           titleLh: r1(ib.height), titleFs: ti.fontSize, titleFw: ti.fontWeight, titleFf: ti.fontFamily,
-          titleToBody: p1 ? r1(p1.top - ib.bottom) : 16,
+          // Themes may put padding, background and borders on the title and the content instead of
+          // the callout itself, so measure where the text ends up rather than the callout's own padding.
+          titlePb: tb ? r1(tb.bottom - ib.bottom) : 0,
+          bodyTop: p1 ? r1(p1.top - (tb ? tb.bottom : ib.bottom)) : 16,
+          bodyRight: p1 ? r1(cb.right - bw - p1.right) : r1(parseFloat(cs.paddingRight)),
           bodyToBottom: p2 ? r1(cb.bottom - bw - p2.bottom) : r1(parseFloat(cs.paddingBottom)),
           pb: r1(parseFloat(cs.paddingBottom)),
           radius: cs.borderTopLeftRadius,
           iconW: ic ? r1(ic.width) : 0, iconGap: ic ? r1(ib.left - ic.right) : 0,
           iconSize: svg ? r1(box(svg).width) : 16,
           bw,
-          bodyLeft: b1 ? r1(b1.left - cb.left - bw) : null,
-          innerGap: b1 && b2 ? null : null,
+          bodyLeft: b1 ? r1(b1.left - cb.left - bw) : r1((ic ? ic.left : ib.left) - cb.left - bw),
         };
       }
 
@@ -628,15 +642,25 @@ class Calibrator {
     if (cache.has(type)) return cache.get(type);
     const host = this.ensureHost();
     const sizer = host.querySelector('.markdown-preview-sizer');
-    const el = sizer.createDiv({ cls: 'callout', attr: { 'data-callout': type } });
+    const { type: name, meta } = splitCalloutType(type);
+    const el = sizer.createDiv({ cls: 'callout', attr: { 'data-callout': name, 'data-callout-metadata': meta } });
     const title = el.createDiv({ cls: 'callout-title' });
-    title.createDiv({ cls: 'callout-icon' });
+    const icon = title.createDiv({ cls: 'callout-icon' });
     const inner = title.createDiv({ cls: 'callout-title-inner', text: 'x' });
-    const cs = getComputedStyle(el);
+    const content = el.createDiv({ cls: 'callout-content' });
+    content.createEl('p', { text: 'x' });
+    const cs = getComputedStyle(el), ts = getComputedStyle(title), bs = getComputedStyle(content);
+    const line = (w, style, color) => (parseFloat(w) > 0 && style !== 'none' ? `${w} ${style} ${color}` : '0 none transparent');
     const st = {
       bg: cs.backgroundColor,
+      titleBg: ts.backgroundColor,
+      bodyBg: bs.backgroundColor,
+      // Separator between title and content, drawn by either of them
+      sep: parseFloat(ts.borderBottomWidth) > 0 && ts.borderBottomStyle !== 'none'
+        ? line(ts.borderBottomWidth, ts.borderBottomStyle, ts.borderBottomColor)
+        : line(bs.borderTopWidth, bs.borderTopStyle, bs.borderTopColor),
       color: getComputedStyle(inner).color,
-      icon: (cs.getPropertyValue('--callout-icon') || 'lucide-pencil').trim(),
+      icon: getComputedStyle(icon).display === 'none' ? '' : (cs.getPropertyValue('--callout-icon') || 'lucide-pencil').trim(),
       bc: cs.borderTopColor,
     };
     el.remove();
@@ -674,7 +698,7 @@ class CalloutIconWidget extends WidgetType {
     const span = document.createElement('span');
     span.className = 'mp-co-icon';
     span.setAttribute('aria-label', tr('iconLabel'));
-    setIconSafe(span, this.icon);
+    if (this.icon) setIconSafe(span, this.icon); else span.classList.add('mp-co-noicon');
     span.addEventListener('mousedown', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -933,13 +957,13 @@ function convertLooseCallouts(root, plugin) {
     const m = /^\s*\[!([^\]\s]+)\]([+-]?)(?=\S)/.exec(tn.data);
     if (!m) continue;
     tn.data = tn.data.slice(m[0].length);
-    const type = m[1].toLowerCase();
-    const st = plugin.calibrator.calloutStyle(type, plugin.metrics.calloutStyles);
+    const { type, meta } = splitCalloutType(m[1]);
+    const st = plugin.calibrator.calloutStyle(m[1].toLowerCase(), plugin.metrics.calloutStyles);
 
-    const callout = createDiv({ cls: 'callout', attr: { 'data-callout': type, 'data-callout-fold': '', 'data-callout-metadata': '' } });
+    const callout = createDiv({ cls: 'callout', attr: { 'data-callout': type, 'data-callout-fold': '', 'data-callout-metadata': meta } });
     const title = callout.createDiv({ cls: 'callout-title', attr: { dir: 'auto' } });
     const icon = title.createDiv({ cls: 'callout-icon' });
-    setIconSafe(icon, st.icon);
+    setIconSafe(icon, st.icon || 'lucide-pencil');
     const inner = title.createDiv({ cls: 'callout-title-inner' });
     // 첫 줄(첫 <br> 전까지) = 제목
     while (firstP.firstChild && firstP.firstChild.nodeName !== 'BR') inner.appendChild(firstP.firstChild);
@@ -1140,7 +1164,7 @@ class ModeParityPlugin extends Plugin {
       '--mp-bq-text': M.quote.text + 'px',
       '--mp-co-pt': c.pt + 'px', '--mp-co-pr': c.pr + 'px', '--mp-co-pb': c.pb + 'px', '--mp-co-pl': c.pl + 'px',
       '--mp-co-tlh': c.titleLh + 'px', '--mp-co-tfs': c.titleFs, '--mp-co-tfw': c.titleFw,
-      '--mp-co-t2b': c.titleToBody + 'px', '--mp-co-b2e': c.bodyToBottom + 'px', '--mp-co-r': c.radius,
+      '--mp-co-tpb': c.titlePb + 'px', '--mp-co-bt': c.bodyTop + 'px', '--mp-co-bl': c.bodyLeft + 'px', '--mp-co-br': c.bodyRight + 'px', '--mp-co-b2e': c.bodyToBottom + 'px', '--mp-co-r': c.radius,
       '--mp-co-iw': c.iconW + 'px', '--mp-co-ig': c.iconGap + 'px', '--mp-co-is': c.iconSize + 'px', '--mp-co-bw': c.bw + 'px',
     };
     this.varNames = Object.keys(vars);
