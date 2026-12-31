@@ -1,4 +1,13 @@
-# Mode Parity
+# Mode Parity (Callouts)
+
+> Fork of [Hong-Iron/mode-parity](https://github.com/Hong-Iron/mode-parity) with extended callout editing.
+> It has its own plugin id, so it can be installed with [BRAT](https://github.com/TfTHacker/obsidian42-brat): add `TimMoser92/mode-parity`.
+> **Disable the original Mode Parity first**, both would draw over each other.
+>
+> - Themes that style the callout title and content separately (e.g. Iridium) keep their look while editing
+> - The cursor lands on the clicked character
+> - Lists, task boxes, embeds, images, tables, code blocks, formulas and nested callouts stay rendered
+> - Fold arrow and edit button stay in the title
 
 Make **Live Preview line up with Reading view to the pixel**, and **edit callouts while they stay rendered**.
 
