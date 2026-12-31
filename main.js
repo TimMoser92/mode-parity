@@ -105,6 +105,8 @@ const RE = {
   hr: /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/,
   setext: /^ {0,3}(=+|-+)[ \t]*$/,
   list: /^([ \t]*)([-*+]|\d{1,9}[.)])(?=[ \t]|$)/,
+  // Marker, number and task box of a list item, without the quote prefix
+  listItem: /^([ \t]*)([-*+]|(\d{1,9})([.)]))[ \t]+(?:\[(.)\][ \t]+)?/,
   emptyItem: /^[ \t]*([-*+]|\d{1,9}[.)])[ \t]*$/,
   quote: /^ {0,3}>/,
   quoteOnly: /^ {0,3}>[ \t]*$/,
@@ -669,6 +671,114 @@ class Calibrator {
   }
 }
 
+/* ───────────────────────── 3-1. Click position → source position ───────────────────────── */
+
+/** Parts of a rendered callout that keep their own click behaviour */
+const CLICK_THROUGH_SKIP = 'a, input, button, audio, video, .callout-fold, .embed-actions, .edit-block-button, .callout-icon, .copy-code-button';
+/** Rendered text that does not come from the callout's own source text */
+const NOT_SOURCE_TEXT = '.callout-icon, .callout-fold, .internal-embed, .math, mjx-container, svg, button, .list-bullet, .collapse-indicator, .code-block-flair';
+/** Left out on both sides, so that Markdown marks do not matter */
+const IGNORED_CHARS = /[\s\u200b*_=~`\\|]/;
+
+/** Visible characters of the source with their document positions. lines: CodeMirror lines of one callout */
+function projectSource(lines) {
+  const text = [], pos = [];
+  const push = (str, from) => {
+    for (let k = 0; k < str.length; k++) if (!IGNORED_CHARS.test(str[k])) { text.push(str[k]); pos.push(from + k); }
+  };
+  const token = /!\[\[[^\]]*\]\]|!\[[^\]]*\]\([^)]*\)|\[\[([^\]|]*)(?:\|([^\]]*))?\]\]|\[([^\]]*)\]\([^)]*\)|\$[^$]+\$|%%.*?%%|<\/?[a-zA-Z][^>]*>/g;
+  lines.forEach((line) => {
+    let t = line.text;
+    const m = /^[ \t>]*(?:\[![^\]]+\][+-]?[ \t]*)?/.exec(t);
+    let off = m[0].length;
+    const li = RE.listItem.exec(t.slice(off));
+    if (li) off += li[0].length;
+    else { const h = /^#{1,6}[ \t]+/.exec(t.slice(off)); if (h) off += h[0].length; }
+    token.lastIndex = off;
+    let last = off, k;
+    while ((k = token.exec(t))) {
+      push(t.slice(last, k.index), line.from + last);
+      const at = line.from + k.index;
+      if (k[2] != null) push(k[2], at + 2 + k[1].length + 1);
+      else if (k[1] != null) push(k[1], at + 2);
+      else if (k[3] != null) push(k[3], at + 1);
+      last = k.index + k[0].length;
+    }
+    push(t.slice(last), line.from + last);
+  });
+  return { text: text.join(''), pos };
+}
+
+/** Rendered text before and after a point, reduced to the same characters as projectSource() */
+function renderedTextAt(root, x, y) {
+  const doc = root.ownerDocument;
+  let node = null, offset = 0;
+  if (doc.caretPositionFromPoint) { const p = doc.caretPositionFromPoint(x, y); if (p) { node = p.offsetNode; offset = p.offset; } }
+  else if (doc.caretRangeFromPoint) { const p = doc.caretRangeFromPoint(x, y); if (p) { node = p.startContainer; offset = p.startOffset; } }
+  if (!node || !root.contains(node)) return null;
+  const caret = doc.createRange();
+  caret.setStart(node, offset);
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => (n.parentElement && n.parentElement.closest(NOT_SOURCE_TEXT) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
+  const clean = (str) => Array.from({ length: str.length }, (_, k) => str[k]).filter((c) => !IGNORED_CHARS.test(c)).join('');
+  let before = '', after = '', n;
+  // Is the caret right behind a character (end of a word) rather than in front of one?
+  let behind = true;
+  while ((n = walker.nextNode())) {
+    if (n === node) {
+      before += clean(n.data.slice(0, offset));
+      after += clean(n.data.slice(offset));
+      behind = offset > 0 && !/\s/.test(n.data[offset - 1]);
+    } else if (caret.comparePoint(n, 0) < 0) before += clean(n.data);
+    else after += clean(n.data);
+  }
+  return { before, after, behind };
+}
+
+/**
+ * Finds the clicked character in the source by the text around it. The longest context that occurs
+ * wins; among several places the one at the most similar relative position.
+ */
+function matchContext(src, r) {
+  const total = r.before.length + r.after.length;
+  if (!total || !src.text) return null;
+  const expected = (r.before.length / total) * src.text.length;
+  const nearest = (needle, shift) => {
+    let best = -1, i = src.text.indexOf(needle);
+    while (i >= 0) {
+      if (best < 0 || Math.abs(i + shift - expected) < Math.abs(best - expected)) best = i + shift;
+      i = src.text.indexOf(needle, i + 1);
+    }
+    return best;
+  };
+  for (const len of [60, 30, 15, 8, 4, 2, 1]) {
+    const a = r.before.slice(-len), b = r.after.slice(0, len);
+    const tries = len >= 8 ? [[a + b, a.length], [a, a.length], [b, 0]] : [[a + b, a.length]];
+    for (const [needle, shift] of tries) {
+      if (needle.length < Math.min(len, total)) continue;
+      const k = nearest(needle, shift);
+      if (k < 0) continue;
+      if ((r.behind || k >= src.pos.length) && k > 0 && shift > 0) return src.pos[k - 1] + 1;
+      return src.pos[Math.min(k, src.pos.length - 1)];
+    }
+  }
+  return null;
+}
+
+function sourcePosFromClick(root, ev, lines) {
+  // Embeds have no text of their own in the source: go to the matching ![[...]]
+  const embed = ev.target.closest('.internal-embed');
+  if (embed && root.contains(embed)) {
+    const nth = Array.from(root.querySelectorAll('.internal-embed')).filter((e) => !e.parentElement.closest('.internal-embed')).indexOf(embed);
+    let i = 0;
+    for (const line of lines) for (const m of line.text.matchAll(/!\[\[[^\]]*\]\]/g)) if (i++ === nth) return line.from + m.index + m[0].length;
+    return null;
+  }
+  const r = renderedTextAt(root, ev.clientX, ev.clientY);
+  return r ? matchContext(projectSource(lines), r) : null;
+}
+
 /* ───────────────────────── 4. CM6 확장 ───────────────────────── */
 
 const refreshEffect = StateEffect.define();
@@ -878,9 +988,11 @@ function buildExtension(plugin) {
     return [tr, { selection: { anchor: pEnd }, sequential: true }];
   });
 
-  // 렌더된 콜아웃 위젯을 클릭하면: Obsidian 은 블록 전체를 선택하며 원문으로 바꾼다.
-  // 대신 캡처 단계에서 가로채 → 원문 줄(이 플러그인이 렌더된 모양으로 그림)로 바꾼 뒤
-  // 클릭한 좌표의 글자에 커서를 둔다. 두 모양이 픽셀 단위로 같으므로 클릭한 그 글자에 정확히 들어간다.
+  // Clicking a rendered callout: Obsidian selects the whole block. Instead, find the source position
+  // of the clicked character while the callout is still rendered, then put the cursor there.
+  // Looking it up by coordinates after the switch is not reliable: Obsidian may keep the rendered
+  // widget for a moment (editor not focused yet, document still being parsed), and the lines can
+  // move when their height differs. posAtCoords then returns the start or end of the callout.
   const clickThrough = ViewPlugin.fromClass(class {
     constructor(view) {
       this.view = view;
@@ -904,33 +1016,39 @@ function buildExtension(plugin) {
     mousedown(ev) {
       const view = this.view;
       this.swallow = false;
-      if (!plugin.settings.enabled || !plugin.settings.liveCallouts || ev.button !== 0 || ev.detail > 1) return;
+      if (!plugin.settings.enabled || !plugin.settings.liveCallouts || ev.button !== 0) return;
       if (!isLive(view.state)) return;
       const target = ev.target;
       if (!(target instanceof Element)) return;
       const block = target.closest('.cm-embed-block.cm-callout');
-      if (!block || target.closest('a, input, button, .callout-fold, .embed-actions, .edit-block-button, .internal-embed, .callout-icon')) return;
+      if (!block || target.closest(CLICK_THROUGH_SKIP)) return;
       let start;
       try { start = view.posAtDOM(block); } catch (e) { return; }
-      const startLine = view.state.doc.lineAt(start);
-      const pm = RE.calloutPrefix.exec(startLine.text);
+      const doc = view.state.doc;
+      const startLine = doc.lineAt(start);
+      const pm = calloutPrefixOf(startLine.text);
       if (!pm) return;
+      const minPos = startLine.from + pm[0].length;
+      const plan = getPlan(view.state);
+      const b = plan.blocks[plan.lineBlock[startLine.number - 1]];
+      const endLine = doc.line(b ? b.end + 1 : startLine.number);
+
+      const root = block.querySelector('.callout') || block;
+      const lines = [];
+      for (let n = startLine.number; n <= endLine.number; n++) lines.push(doc.line(n));
+      let pos = sourcePosFromClick(root, ev, lines);
+      if (pos == null) pos = target.closest('.callout-title') ? startLine.to : endLine.to;
+      pos = Math.min(Math.max(pos, minPos), endLine.to);
+
       ev.preventDefault();
       ev.stopPropagation();
       this.swallow = true;
-      const x = ev.clientX, y = ev.clientY;
-      const minPos = startLine.from + pm[0].length;
-      view.dispatch({ selection: { anchor: minPos }, userEvent: 'select.pointer' });
+      // Focus first: Obsidian only opens a callout while the editor has focus
       view.focus();
-      // dispatch 직후 DOM 은 이미 원문 줄(렌더된 모양)로 바뀌어 있다 → 같은 좌표의 글자 위치
-      const place = () => {
-        const pos = view.posAtCoords({ x, y });
-        if (pos == null) return;
-        const p = Math.max(pos, minPos);
-        if (p !== view.state.selection.main.head) view.dispatch({ selection: { anchor: p }, userEvent: 'select.pointer' });
-      };
-      place();
-      setTimeout(place, 50); // Obsidian 의 들여쓰기 측정 등으로 줄 모양이 한 번 더 바뀌는 경우
+      const word = ev.detail === 2 ? view.state.wordAt(pos) : null;
+      const selection = ev.shiftKey ? { anchor: view.state.selection.main.anchor, head: pos }
+        : word ? { anchor: word.from, head: word.to } : { anchor: pos };
+      view.dispatch({ selection, userEvent: 'select.pointer' });
     }
   });
 
@@ -1253,4 +1371,4 @@ class ModeParitySettingTab extends PluginSettingTab {
 
 module.exports = ModeParityPlugin;
 module.exports.default = ModeParityPlugin;
-module.exports._internal = { classify, makePlan, defaultMetrics, eulerSequence, anchorText };
+module.exports._internal = { classify, makePlan, defaultMetrics, eulerSequence, anchorText, projectSource, matchContext };
