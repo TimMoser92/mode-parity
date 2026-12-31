@@ -350,6 +350,8 @@ body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-li-mark
 
 /* ───────── 7-2. Rendered pieces inside a callout ───────── */
 body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview :is(.mp-co-inline, .mp-co-block) { white-space: normal; }
+/* Obsidian hangs wrapped lines with a negative text-indent, which must not reach the pieces inside */
+body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview :is(.mp-co-inline .internal-embed, .mp-co-block, .mp-co-fold, .mp-co-source) { text-indent: 0; }
 body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-co-inline p { display: contents; }
 body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-co-inline .internal-embed { max-width: 100%; }
 body.mp-on.mp-callouts .markdown-source-view.mod-cm6.is-live-preview .mp-co-block {
