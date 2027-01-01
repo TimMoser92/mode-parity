@@ -12,8 +12,8 @@
 
 const obsidian = require('obsidian');
 const { Plugin, PluginSettingTab, Setting, MarkdownRenderer, MarkdownView, Component, Modal, Notice } = obsidian;
-const { ViewPlugin, Decoration, WidgetType, EditorView } = require('@codemirror/view');
-const { RangeSetBuilder, StateEffect, StateField, EditorState, Prec } = require('@codemirror/state');
+const { ViewPlugin, Decoration, WidgetType, EditorView, keymap } = require('@codemirror/view');
+const { RangeSetBuilder, StateEffect, StateField, EditorState, EditorSelection, Prec } = require('@codemirror/state');
 
 /* ───────────────────────── 0. 문구(영어 기본, Obsidian 이 한국어면 한국어) ───────────────────────── */
 
@@ -463,7 +463,7 @@ function makePlan(lines, M, getCalloutStyle) {
             if (x.type === 'ul' || x.type === 'ol') planList(src, x, b.start + 1);
             // Obsidian does not render these inside a callout that is being edited
             if (INNER_WIDGETS.has(x.type) && !(x.type === 'code' && !x.closed)) {
-              inners.push({ start: b.start + 1 + x.start, end: b.start + 1 + x.end, callout: b,
+              inners.push({ type: x.type, start: b.start + 1 + x.start, end: b.start + 1 + x.end, callout: b,
                 md: src.slice(x.start, x.end + 1).join('\n'), first: k === 0, last: x.end === src.length - 1, vars });
             }
           });
@@ -863,6 +863,9 @@ class CalloutIconWidget extends WidgetType {
   ignoreEvent() { return true; }
 }
 
+/** Invisible text that gives an empty widget the height of text. CodeMirror measures it to move the cursor up and down. */
+const NO_WIDTH = '\u2060';
+
 /** Bullet, number or checkbox of a list item inside a callout; also the indent of continuation lines */
 class ListMarkWidget extends WidgetType {
   constructor(item, width, bulletX, plugin) {
@@ -875,7 +878,7 @@ class ListMarkWidget extends WidgetType {
     const { item } = this;
     const span = createSpan({ cls: 'mp-li-mark' });
     span.setCssProps({ '--mp-li-w': this.width + 'px', '--mp-li-x': this.bulletX + 'px' });
-    if (item.cont) return span;
+    if (item.cont) { span.setText(NO_WIDTH); return span; }
     if (item.task != null) {
       span.addClass('mp-li-task');
       const box = span.createEl('input', { cls: 'task-list-item-checkbox', type: 'checkbox' });
@@ -903,11 +906,22 @@ class ListIndentWidget extends WidgetType {
   constructor(width) { super(); this.width = width; }
   eq(o) { return o.width === this.width; }
   toDOM() {
-    const span = createSpan({ cls: 'mp-li-indent' });
+    const span = createSpan({ cls: 'mp-li-indent', text: NO_WIDTH });
     span.setCssProps({ '--mp-li-w': this.width + 'px' });
     return span;
   }
 }
+
+/**
+ * Stands for the "> " of a callout line: no width, but as high as text. Hiding the "> " with font size 0 made the
+ * cursor invisible at the start of every line, and the up arrow skipped lines (CodeMirror measures the line start).
+ */
+class QuoteMarkWidget extends WidgetType {
+  eq() { return true; }
+  toDOM() { return createSpan({ cls: 'mp-quote-mark', text: NO_WIDTH, attr: { 'aria-hidden': 'true' } }); }
+  ignoreEvent() { return false; }
+}
+const QUOTE_MARK = Decoration.replace({ widget: new QuoteMarkWidget() });
 
 /** Width of text in the editor's own font */
 let measureCanvas = null;
@@ -1112,6 +1126,26 @@ function buildExtension(plugin) {
       return value;
     },
   });
+  /** Length of the quote marks that are hidden in a line of a callout; 0 for its title and all other lines */
+  const hiddenQuote = (state, line) => {
+    const plan = getPlan(state), i = line.number - 1;
+    const b = plan.lineBlock[i] >= 0 ? plan.blocks[plan.lineBlock[i]] : null;
+    if (!b || b.type !== 'callout' || plan.titles.has(i) || b.start === sourceStart(state)) return 0;
+    const li = plan.lists.get(i);
+    if (li) return li.from;
+    // In code and formulas, only the first mark belongs to the callout
+    const literal = plan.inners.some((x) => i >= x.start && i <= x.end && x.type !== 'quote' && x.type !== 'callout');
+    const m = (literal ? /^[ \t]*> ?/ : /^(?:[ \t]*> ?)+/).exec(line.text);
+    return m ? m[0].length : 0;
+  };
+
+  /** First offset in such a line where the cursor can be seen: behind the quote marks and the indent of a list item */
+  const visibleStart = (state, line) => {
+    const quote = hiddenQuote(state, line), li = quote && getPlan(state).lists.get(line.number - 1);
+    if (!li) return quote;
+    return li.cont ? li.to : quote + /^[ \t]*/.exec(line.text.slice(quote))[0].length;
+  };
+
   const sourceStart = (state) => {
     const pos = state.field(sourceField, false);
     return pos == null ? -1 : state.doc.lineAt(pos).number - 1;
@@ -1243,6 +1277,11 @@ function buildExtension(plugin) {
           }
 
           const inCallout = S.liveCallouts && b && b.type === 'callout';
+          const quote = inCallout ? hiddenQuote(state, line) : 0;
+          if (quote) {
+            after = line.from + quote;
+            builder.add(line.from, after, QUOTE_MARK);
+          }
           const li = inCallout && plan.lists.get(i);
           if (li && li.to > li.from) {
             const from = line.from + li.from, to = line.from + li.to, L = plugin.metrics.list;
@@ -1337,6 +1376,28 @@ function buildExtension(plugin) {
     return [tr, { selection: { anchor: pEnd }, sequential: true }];
   });
 
+  // The cursor never stays within the hidden "> " of a callout line, where it would be invisible
+  const caretSnap = EditorState.transactionFilter.of((tr) => {
+    const { settings } = plugin;
+    if (!settings.enabled || !settings.liveCallouts || !tr.selection || tr.docChanged) return tr;
+    const sel = tr.selection, state = tr.startState;
+    if (sel.ranges.length !== 1 || !sel.main.empty || !isLive(state) || tr.effects.some((e) => e.is(sourceEffect))) return tr;
+    const line = state.doc.lineAt(sel.main.head), start = visibleStart(state, line);
+    if (sel.main.head >= line.from + start) return tr;
+    return [tr, { selection: EditorSelection.single(line.from + start), sequential: true }];
+  });
+
+  // So the cursor leaves the line to the left from its visible start
+  const leaveLeft = (view) => {
+    const { enabled, liveCallouts } = plugin.settings, { state } = view, { ranges, main } = state.selection;
+    if (!enabled || !liveCallouts || ranges.length !== 1 || !main.empty || !isLive(state)) return false;
+    const line = state.doc.lineAt(main.head), start = visibleStart(state, line);
+    if (!start || main.head !== line.from + start) return false;
+    view.dispatch({ selection: { anchor: line.from - 1 }, scrollIntoView: true, userEvent: 'select' });
+    return true;
+  };
+  const caretKeys = Prec.high(keymap.of([{ key: 'ArrowLeft', run: leaveLeft }, { key: 'Ctrl-ArrowLeft', mac: 'Alt-ArrowLeft', run: leaveLeft }]));
+
   // Clicking a rendered callout: Obsidian selects the whole block. Instead, find the source position
   // of the clicked character while the callout is still rendered, then put the cursor there.
   // Looking it up by coordinates after the switch is not reliable: Obsidian may keep the rendered
@@ -1406,7 +1467,7 @@ function buildExtension(plugin) {
 
   plugin.viewPlugin = viewPlugin; // 디버깅/측정용
   // Obsidian 의 Live Preview 장식(예: [!tip] 숨김)보다 우선해야 아이콘 치환이 살아남는다
-  return [sourceField, Prec.highest(viewPlugin), spacerField, innerField, titleSnap, clickThrough];
+  return [sourceField, Prec.highest(viewPlugin), spacerField, innerField, titleSnap, caretSnap, caretKeys, clickThrough];
 }
 
 /* ───────────────────────── 4-1. 읽기 모드: 붙여 쓴 콜아웃 ───────────────────────── */
